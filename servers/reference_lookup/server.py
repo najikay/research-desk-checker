@@ -34,7 +34,10 @@ OPENALEX = "https://api.openalex.org/works"
 CROSSREF = "https://api.crossref.org/works"
 CROSSREF_SELECT = "DOI,title,author,issued,container-title,is-referenced-by-count,URL,type"
 CROSSREF_MAILTO = os.environ.get("CROSSREF_MAILTO", "").strip()  # optional: Crossref's 'polite' pool
-CROSSREF_PAUSE_S = 0.25  # at most four Crossref calls a second, shared by every thread
+# Crossref's public pool allows one request a second and one at a time (x-rate-limit-limit: 1,
+# x-concurrency-limit: 1); faster or parallel calls are answered 429
+CROSSREF_PAUSE_S = 1.05
+CROSSREF_MAX_QUEUE_S = 4.0  # a title search skips Crossref when its queue is longer than this
 ARXIV = "https://export.arxiv.org/api/query"
 UA = "research-desk-checker/0.4 (reference checker; +https://github.com/najikay/research-desk-checker)"
 FIELDS = "id,title,doi,publication_year,cited_by_count,authorships,primary_location,referenced_works"
@@ -61,7 +64,7 @@ _last_arxiv_call = 0.0  # the next free arXiv slot, shared by every thread of th
 _arxiv_lock = threading.Lock()
 NS = {"a": "http://www.w3.org/2005/Atom"}
 PROTOCOL_VERSION = "2025-06-18"
-INFO = {"name": "reference-lookup", "version": "0.4.6"}
+INFO = {"name": "reference-lookup", "version": "0.4.7"}
 INSTRUCTIONS = (
     "Check references against Crossref, arXiv, OpenAIRE, Semantic Scholar and OpenAlex. verify_reference takes one reference "
     "(title, authors, year, doi, arxiv) and returns verified / mismatch / not_found / unchecked "
@@ -90,12 +93,36 @@ def fetch(url: str, params: dict[str, str] | None = None) -> tuple[int, str]:
         sent = f"{url}{'&' if '?' in url else '?'}{urllib.parse.urlencode({'api_key': OPENALEX_API_KEY})}"
     if CROSSREF_MAILTO and url.startswith(CROSSREF):
         sent = f"{url}{'&' if '?' in url else '?'}{urllib.parse.urlencode({'mailto': CROSSREF_MAILTO})}"
+    if service == "Crossref":
+        return _fetch_crossref(url, sent, service)
+    return _send(url, sent, service)
+
+
+def _fetch_crossref(url: str, sent: str, service: str) -> tuple[int, str]:
+    global _crossref_waiting, _last_crossref_call
+    with _crossref_lock:
+        _crossref_waiting += 1
+    try:
+        if not _crossref_gate.acquire(timeout=REQUEST_TIMEOUT_S):
+            _count(service, "failed")
+            return 0, "too many checks at once; try again in a moment"
+    finally:
+        with _crossref_lock:
+            _crossref_waiting -= 1
+    try:
+        return _send(url, sent, service)
+    finally:
+        _last_crossref_call = time.monotonic()
+        _crossref_gate.release()
+
+
+def _send(url: str, sent: str, service: str) -> tuple[int, str]:
     for attempt in (1, 2):
-        if url.startswith(ARXIV):
+        if service == "arXiv":
             _pace_arxiv()
-        elif url.startswith(CROSSREF):
+        elif service == "Crossref":
             _pace_crossref()
-        elif url.startswith(OPENAIRE):
+        elif service == "OpenAIRE":
             _pace_openaire()
         try:
             headers = {"User-Agent": UA, "Accept": "application/json, text/xml"}
@@ -197,14 +224,21 @@ _last_crossref_call = 0.0
 _crossref_lock = threading.Lock()
 
 
+_crossref_gate = threading.Lock()  # held for the whole request: one Crossref call at a time
+_crossref_waiting = 0
+
+
 def _pace_crossref() -> None:
-    global _last_crossref_call
-    with _crossref_lock:
-        slot = max(time.monotonic(), _last_crossref_call + CROSSREF_PAUSE_S)
-        _last_crossref_call = slot
-    wait = slot - time.monotonic()
+    """Called with the gate held: wait until a second after the previous Crossref call ended."""
+    wait = _last_crossref_call + CROSSREF_PAUSE_S - time.monotonic()
     if wait > 0:
         time.sleep(wait)
+
+
+def crossref_wait_s() -> float:
+    """About how long a new Crossref call would queue now."""
+    with _crossref_lock:
+        return _crossref_waiting * (CROSSREF_PAUSE_S + 0.4)
 
 
 _last_openaire_call = 0.0
@@ -544,6 +578,15 @@ def verify_reference(ref: dict, budget_s: float | None = None) -> dict:
     identifier_problem: str | None = None  # a DOI or arXiv id that resolves to some other paper
     identifier_note: str | None = None  # a DOI or arXiv id the service does not know
     for i, (how, url, params) in enumerate(steps):
+        if how == "arxiv-title":
+            if best is not None and best["status"] == "partial" and all("no authors given" in n for n in best["notes"]):
+                continue  # the title is matched and only the authors are missing: arXiv could not add anything
+            if arxiv_wait_s() > ARXIV_MAX_QUEUE_S:  # the queue as it is now, not as it was when the steps were planned
+                failures.append("arXiv: skipped, its queue is long")
+                continue
+        if how == "crossref-title" and crossref_wait_s() > CROSSREF_MAX_QUEUE_S:
+            failures.append("Crossref: skipped, its queue is long")
+            continue
         if how == "s2-title" and ((best is not None and best["status"] != "mismatch") or broad_answer):
             continue  # found already, or OpenAIRE showed everything it has under this title
         if i:
@@ -571,6 +614,8 @@ def verify_reference(ref: dict, budget_s: float | None = None) -> dict:
             cands = parse_arxiv(body)
             if how == "arxiv-title":
                 answered.add("arXiv")
+            elif not cands:  # arXiv answers an unknown id with an empty feed
+                identifier_note = "the arXiv id given is unknown to arXiv"
         elif how == "crossref-title":
             parsed = parse_crossref(body)
             if parsed is None:

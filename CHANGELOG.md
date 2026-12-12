@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.7 — 2026-12-12
+- **Handshakes are no longer counted per address** (reported in claude-research-skills#2). Every Claude user reaches the server from Anthropic's shared outbound addresses, so the per-address limit now counts tool calls only; connecting, listing tools and pinging are never refused on that count. A high ceiling on all messages stays as a flood guard.
+- **Crossref calls go one at a time, a second apart.** Its public pool allows one request a second with no parallel calls, and about a quarter of the checker's Crossref calls were being refused. When the Crossref queue is long, a title search starts at OpenAIRE.
+- **Shorter waits under load.** The arXiv queue is measured when its turn comes, not when the check starts, and arXiv is not asked when the title is already matched and only the authors are missing.
+- **An unknown arXiv id is said** (`unchecked`, "the arXiv id given is unknown to arXiv"); an unknown DOI with no title was already `unchecked` since 0.4.5 (both from claude-research-skills#1).
+- The daily ceiling is 15,000 tool calls (was 6,000): the service was on course to reach 6,000 by early evening.
+- Tests: the daily-cap test restores the cap it sets.
+
 ## 0.4.6 — 2026-12-11
 - The checker has its own repository. Until now it lived inside the Research Desk plugin (github.com/najikay/claude-research-skills), whose changelog has its earlier history. No change in behaviour.
 

@@ -28,7 +28,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import server as checker
 
 MAX_BODY = 512 * 1024  # a BibTeX file of 60 entries is far under this
-RATE_PER_MINUTE = 240  # JSON-RPC messages per client address (many users can share one address behind a proxy)
+# Tool calls per client address. Only tools/call is counted: every Claude user reaches the server from
+# Anthropic's shared outbound addresses, so a limit on handshakes per address would refuse them all at once.
+RATE_PER_MINUTE = 240
 BURST = 80
 MAX_BATCH = 10  # JSON-RPC messages per POST; each costs a token
 MAX_BUCKETS = 10_000  # client addresses remembered by the rate limiter
@@ -43,7 +45,7 @@ GLOBAL_PER_MINUTE = int(os.environ.get("CHECKER_GLOBAL_PER_MINUTE", "3000"))
 GLOBAL_BURST = int(os.environ.get("CHECKER_GLOBAL_BURST", "1000"))
 TOOLS_PER_MINUTE = int(os.environ.get("CHECKER_TOOLS_PER_MINUTE", "120"))
 TOOLS_BURST = int(os.environ.get("CHECKER_TOOLS_BURST", "60"))
-DAILY_TOOL_CALLS = int(os.environ.get("CHECKER_DAILY_TOOL_CALLS", "6000"))
+DAILY_TOOL_CALLS = int(os.environ.get("CHECKER_DAILY_TOOL_CALLS", "15000"))
 KNOWN_METHODS = {"initialize", "ping", "tools/list", "tools/call", "notifications/initialized", "notifications/cancelled"}
 JSON = "application/json"
 log = logging.getLogger("reference-lookup-http")
@@ -218,13 +220,13 @@ class Handler(BaseHTTPRequestHandler):
         if count > MAX_BATCH:
             self.send_json(400, rpc_error(None, -32600, f"at most {MAX_BATCH} messages per request"))
             return
-        if not self.limiter.allow(self.client_key(), cost=count):
-            self.refuse(429, "10", "too many requests from this address; wait ten seconds and try again")
-            return
-        if not self.everyone.allow("all", cost=count):
+        if not self.everyone.allow("all", cost=count):  # a flood guard for messages of any kind
             self.refuse(429, "30", "the checker is busy; wait half a minute and try again")
             return
         calls = _tool_calls(body)
+        if calls and not self.limiter.allow(self.client_key(), cost=calls):
+            self.refuse(429, "10", "too many requests from this address; wait ten seconds and try again")
+            return
         if calls and not self.tool_rate.allow("all", cost=calls):
             self.refuse(429, "30", "the checker is busy; wait half a minute and try again")
             return

@@ -170,13 +170,16 @@ def test_get_mcp_is_405_and_health_answers(served):
         assert e.code == 405
 
 
+def lookup(i):
+    """A tool call that asks no outside service."""
+    return {"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": "lookup_reference", "arguments": {"ident": "hello"}}}
+
+
 def test_rate_limit_answers_429_with_retry_after(served):
     remote.Handler.limiter = remote.RateLimit(per_minute=60, burst=3)
-    codes = [
-        post(served, {"jsonrpc": "2.0", "id": i, "method": "ping"})[0] for i in range(5)
-    ]
+    codes = [post(served, lookup(i))[0] for i in range(5)]
     assert codes == [200, 200, 200, 429, 429]
-    status, headers, out = post(served, {"jsonrpc": "2.0", "id": 9, "method": "ping"})
+    status, headers, out = post(served, lookup(9))
     assert status == 429
     assert headers["Retry-After"] == "10"
     assert "too many requests" in out["error"]["message"]
@@ -187,18 +190,30 @@ def test_the_proxy_appended_address_is_the_client_key(served):
     Fly's own header count."""
     remote.Handler.limiter = remote.RateLimit(per_minute=60, burst=1)
     h = {"X-Forwarded-For": "1.1.1.1, 10.0.0.9"}
-    assert post(served, {"jsonrpc": "2.0", "id": 1, "method": "ping"}, headers=h)[0] == 200
+    assert post(served, lookup(1), headers=h)[0] == 200
     h = {"X-Forwarded-For": "2.2.2.2, 10.0.0.9"}  # a forged first entry does not buy a new bucket
-    assert post(served, {"jsonrpc": "2.0", "id": 2, "method": "ping"}, headers=h)[0] == 429
+    assert post(served, lookup(2), headers=h)[0] == 429
     h = {"X-Forwarded-For": "2.2.2.2, 10.0.0.9", "Fly-Client-IP": "10.0.0.3"}
-    assert post(served, {"jsonrpc": "2.0", "id": 3, "method": "ping"}, headers=h)[0] == 200
+    assert post(served, lookup(3), headers=h)[0] == 200
 
 
-def test_a_batch_costs_one_token_per_message_and_is_capped(served):
+def test_connecting_from_a_shared_address_is_never_refused(served):
+    """Every Claude user arrives from Anthropic's shared outbound addresses: handshakes are not counted per address."""
+    remote.Handler.limiter = remote.RateLimit(per_minute=60, burst=2)
+    h = {"Fly-Client-IP": "160.79.104.10"}
+    for i in range(12):
+        assert post(served, {"jsonrpc": "2.0", "id": i, "method": "initialize", "params": {}}, headers=h)[0] == 200
+        assert post(served, {"jsonrpc": "2.0", "method": "notifications/initialized"}, headers=h)[0] == 202
+        assert post(served, {"jsonrpc": "2.0", "id": i, "method": "tools/list"}, headers=h)[0] == 200
+        assert post(served, {"jsonrpc": "2.0", "id": i, "method": "ping"}, headers=h)[0] == 200
+    assert [post(served, lookup(i), headers=h)[0] for i in range(3)] == [200, 200, 429]  # lookups are still limited
+
+
+def test_a_batch_costs_one_token_per_lookup_and_is_capped(served):
     remote.Handler.limiter = remote.RateLimit(per_minute=60, burst=3)
-    three = [{"jsonrpc": "2.0", "id": i, "method": "ping"} for i in range(3)]
-    assert post(served, three)[0] == 200
-    assert post(served, {"jsonrpc": "2.0", "id": 9, "method": "ping"})[0] == 429
+    assert post(served, [lookup(i) for i in range(3)])[0] == 200
+    assert post(served, {"jsonrpc": "2.0", "id": 8, "method": "ping"})[0] == 200  # a ping costs nothing
+    assert post(served, lookup(9))[0] == 429
     remote.Handler.limiter = remote.RateLimit()
     eleven = [{"jsonrpc": "2.0", "id": i, "method": "ping"} for i in range(11)]
     status, _, out = post(served, eleven)
@@ -255,7 +270,7 @@ def test_global_and_daily_ceilings(served):
     remote.Handler.everyone = remote.RateLimit(per_minute=60, burst=2)
     codes = [post(served, {"jsonrpc": "2.0", "id": i, "method": "ping"}, headers={"X-Forwarded-For": f"10.0.0.{i}"})[0] for i in range(3)]
     assert codes == [200, 200, 429]  # three different callers share one ceiling
-    remote.Handler.everyone = remote.RateLimit()
+    remote.Handler.everyone = remote.RateLimit(per_minute=remote.GLOBAL_PER_MINUTE, burst=remote.GLOBAL_BURST)
     call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "search_works", "arguments": {"query": "x"}}}
     # tool calls have their own tight ceiling; handshakes are not held back by it
     remote.Handler.tool_rate = remote.RateLimit(per_minute=60, burst=1)
@@ -269,6 +284,7 @@ def test_global_and_daily_ceilings(served):
     assert post(served, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})[0] == 200  # listing costs nothing
     with urllib.request.urlopen(served + "/health", timeout=5) as r:
         assert json.loads(r.read())["tool_calls_today"] == 1
+    remote.Handler.daily = remote.DailyCap(remote.DAILY_TOOL_CALLS)  # later tests do not inherit a spent day
 
 
 def test_daily_cap_resets_with_the_day():
