@@ -126,6 +126,9 @@ def answer(body: bytes) -> tuple[int, list[dict] | dict | None]:
     return (200, out) if out is not None else (202, None)
 
 
+REFUSED: dict[str, int] = {}  # refusals since start, by which limit refused; shown on /health
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = f"reference-lookup/{checker.INFO['version']}"
     protocol_version = "HTTP/1.1"
@@ -185,7 +188,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Content-Length") or self.headers.get("Transfer-Encoding"):
             self.close_connection = True  # a body on a GET is never read: it must not become the next request
         if self.path in ("/health", "/healthz"):
-            self.send_json(200, {"ok": True, "name": checker.INFO["name"], "version": checker.INFO["version"], "tool_calls_today": self.daily.used(), "daily_limit": DAILY_TOOL_CALLS, "outside_services": checker.service_stats()["services"]})
+            self.send_json(200, {"ok": True, "name": checker.INFO["name"], "version": checker.INFO["version"], "tool_calls_today": self.daily.used(), "daily_limit": DAILY_TOOL_CALLS, "refused": dict(REFUSED), "outside_services": checker.service_stats()["services"]})
         elif self.path in ("/", "/mcp"):
             self.send_json(405 if self.path == "/mcp" else 200, {
                 "name": "Research Desk reference checker",
@@ -221,17 +224,17 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(400, rpc_error(None, -32600, f"at most {MAX_BATCH} messages per request"))
             return
         if not self.everyone.allow("all", cost=count):  # a flood guard for messages of any kind
-            self.refuse(429, "30", "the checker is busy; wait half a minute and try again")
+            self.refuse(429, "30", "the checker is busy; wait half a minute and try again", "flood")
             return
         calls = _tool_calls(body)
         if calls and not self.limiter.allow(self.client_key(), cost=calls):
-            self.refuse(429, "10", "too many requests from this address; wait ten seconds and try again")
+            self.refuse(429, "10", "too many requests from this address; wait ten seconds and try again", "address")
             return
         if calls and not self.tool_rate.allow("all", cost=calls):
-            self.refuse(429, "30", "the checker is busy; wait half a minute and try again")
+            self.refuse(429, "30", "the checker is busy; wait half a minute and try again", "tool_rate")
             return
         if calls and not self.daily.take(calls):
-            self.refuse(429, "3600", "the checker's daily limit is reached; references can still be checked by web search, or try again tomorrow")
+            self.refuse(429, "3600", "the checker's daily limit is reached; references can still be checked by web search, or try again tomorrow", "daily")
             return
         status, payload = answer(body)
         if payload is None:
@@ -240,7 +243,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(status, payload)
         log.info("%s %s %.2fs", status, _describe(body), time.monotonic() - started)  # no address, no arguments
 
-    def refuse(self, status: int, retry_after: str, message: str) -> None:
+    def refuse(self, status: int, retry_after: str, message: str, why: str) -> None:
+        REFUSED[why] = REFUSED.get(why, 0) + 1
         self.send_response(status)
         self.send_header("Retry-After", retry_after)
         self.send_json_tail(rpc_error(None, -32000, message))

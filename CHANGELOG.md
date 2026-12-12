@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.8 — 2026-12-12
+
+- `/health` now reports `refused`: how many requests the server turned away since it started, by which limit (flood, address, tool_rate, daily).
+
 ## 0.4.7 — 2026-12-12
 - **Handshakes are no longer counted per address** (reported in claude-research-skills#2). Every Claude user reaches the server from Anthropic's shared outbound addresses, so the per-address limit now counts tool calls only; connecting, listing tools and pinging are never refused on that count. A high ceiling on all messages stays as a flood guard.
 - **Crossref calls go one at a time, a second apart.** Its public pool allows one request a second with no parallel calls, and about a quarter of the checker's Crossref calls were being refused. When the Crossref queue is long, a title search starts at OpenAIRE.
