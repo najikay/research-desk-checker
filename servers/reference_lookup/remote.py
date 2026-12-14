@@ -43,9 +43,9 @@ TIMEOUT_S = 30  # a client that stops sending mid-request is dropped after this
 # public services, keep a tight ceiling of their own.
 GLOBAL_PER_MINUTE = int(os.environ.get("CHECKER_GLOBAL_PER_MINUTE", "3000"))
 GLOBAL_BURST = int(os.environ.get("CHECKER_GLOBAL_BURST", "1000"))
-TOOLS_PER_MINUTE = int(os.environ.get("CHECKER_TOOLS_PER_MINUTE", "120"))
-TOOLS_BURST = int(os.environ.get("CHECKER_TOOLS_BURST", "60"))
-DAILY_TOOL_CALLS = int(os.environ.get("CHECKER_DAILY_TOOL_CALLS", "15000"))
+TOOLS_PER_MINUTE = int(os.environ.get("CHECKER_TOOLS_PER_MINUTE", "240"))
+TOOLS_BURST = int(os.environ.get("CHECKER_TOOLS_BURST", "120"))
+DAILY_TOOL_CALLS = int(os.environ.get("CHECKER_DAILY_TOOL_CALLS", "40000"))
 KNOWN_METHODS = {"initialize", "ping", "tools/list", "tools/call", "notifications/initialized", "notifications/cancelled"}
 JSON = "application/json"
 log = logging.getLogger("reference-lookup-http")

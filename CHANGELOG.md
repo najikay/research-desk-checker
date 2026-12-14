@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.9 — 2026-12-14
+
+- Higher ceilings as use grows: 40,000 tool calls a day (was 15,000) and 240 a minute with bursts of 120 (was 120 and 60). Calls to each outside database are still paced one by one inside the server.
+
 ## 0.4.8 — 2026-12-12
 
 - `/health` now reports `refused`: how many requests the server turned away since it started, by which limit (flood, address, tool_rate, daily).
